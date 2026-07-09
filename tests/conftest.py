@@ -1,6 +1,11 @@
 import pytest
 
-from arcane_engineering.components import Battery, Wire, Switch, Caster, connect, Circuit
+from arcane_engineering.components import (
+    Battery,
+    Caster,
+    Circuit,
+    Switch,
+)
 
 
 @pytest.fixture

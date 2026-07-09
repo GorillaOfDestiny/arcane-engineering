@@ -15,6 +15,7 @@ class Component:
         requires_input=True,
         level=1,
         energy=0,
+        max_energy=2,
         name="placeholder_name",
         *args,
         **kwargs,
@@ -27,7 +28,7 @@ class Component:
         self.name = name
         self.allow_input = True
         self.allow_output = True
-        self.max_energy = 2
+        self.max_energy = max_energy
         # all components need a drawing function
         #   and also connecting points I think
         #   for now, let's just get them in one line
@@ -48,6 +49,16 @@ class Component:
 
     def plot(self, start_point=(0, 0), x_size=1, y_size=1, ax=None):
         pass
+
+    def clamped_output_energy(self) -> float:
+        if self.energy < 0:
+            return 0
+        return min(self.energy, self.max_energy)
+
+    def clamped_input_energy(self) -> float:
+        if self.max_energy < 0:
+            return 0
+        return self.max_energy - self.energy
 
 
 class Battery(Component):
@@ -117,85 +128,121 @@ class Wire(Component):
 
 
 class Junction(Component):
-    def __init__(self, n_inputs, n_outputs, level=None, energy=0, name="junction"):
+    def __init__(self, n_inputs, n_outputs, level=None, max_energy=2, name="junction"):
         self.n_inputs = n_inputs
         self.n_outputs = n_outputs
-        super().__init__(level=level, energy=energy, name=name)
+        # Junctions do not start with energy, they only pass it
+        super().__init__(level=level, max_energy=max_energy, energy=0, name=name)
         self.energy_in_rate = 1
         self.energy_out_rate = 1
-
-        if self.n_inputs != 1 or self.n_outputs != 1:
-            # check this for simplicity. In theory we can have a 3 input 2 output case work but for this code
-            # I think demanding at least one be 1 works better
-            exceptions.CircuitException(
-                f"In {self.name} either n_inputs or n_outputs must be 1. Instead found n_inputs = {self.n_inputs},n_outputs = {self.n_outputs}"
-            )
         self.color = "purple"
 
+        # Ensure the junction is actually connected on both ends
+        try:
+            assert self.n_inputs > 0
+            assert self.n_outputs > 0
+        except AssertionError as e:
+            raise exceptions.CircuitException(
+                f"Junction requires non-zero inputs and outputs: {e}"
+            )
+
+    def input_limits(self) -> tuple[list, float]:
+        allowed_outputs, max_output_energy = self.output_limits()
+        allowed_inputs = [
+            self.previous_comp[i]
+            for i in range(self.n_inputs)
+            if self.previous_comp[i].allow_output
+        ]
+        maximum_input_energy = min(
+            sum(x.clamped_output_energy() for x in allowed_inputs), max_output_energy
+        )
+        return allowed_inputs, maximum_input_energy
+
+    def output_limits(self) -> tuple[list, float]:
+        allowed_outputs = [
+            self.next_comp[i]
+            for i in range(self.n_outputs)
+            if self.next_comp[i].allow_input
+        ]
+        max_output_energy = min(
+            sum(x.clamped_input_energy() for x in allowed_outputs), self.max_energy
+        )
+        return allowed_outputs, max_output_energy
+
+    def collect_input_energy(self) -> float:
+        """Collect energy from all inputs
+
+        Look for all input sources that have energy, are allowed to output it,  attempt to evenly drain each input according to their proportions of the energy that this junction can receive.
+
+        Note that output energy will not be allowed to exceed any single input maximum, but different inputs may have different maximums.
+
+        i.e. an input with a maximum of 1 and an input with a maximum of 10 may still collectively pass 11 energy to their outputs.
+        """
+        allowed_inputs, max_input_energy = self.input_limits()
+        allowed_outputs, max_output_energy = self.output_limits()
+        max_transfer_energy = min(self.max_energy, max_input_energy, max_output_energy)
+
+        allocated_energy = 0
+
+        # Drain energy from inputs evenly in multiple passes, rather than manifold distribution according to their list.
+        while allocated_energy < max_transfer_energy:
+            # only iterate with energy values less than the minimum clamped energy for any and all inputs
+            # also do not exceed current max energy when subtracting
+            candidate_inputs = [
+                c for c in allowed_inputs if c.clamped_output_energy() > 0
+            ]
+            allocate_amount = min(
+                [c.clamped_output_energy() for c in candidate_inputs]
+                + [(max_transfer_energy - allocated_energy) / len(candidate_inputs)]
+            )
+
+            for i, comp in enumerate(candidate_inputs):
+                if comp.clamped_output_energy() < allocate_amount:
+                    continue
+                self.energy += allocate_amount
+                comp.energy -= allocate_amount
+                allocated_energy += allocate_amount
+
+        return allocated_energy
+
+    def distribute_output_energy(self) -> float:
+        """Distribute output energy
+
+        Look for all output sources that can receive energy and attempt to evenly pass energy to them.
+        """
+        allowed_outputs, max_output_energy = self.output_limits()
+        # By this point the inputs have already been drained, so the amount we can
+        # push out is bounded by what the junction is holding, not by the inputs.
+        max_transfer_energy = min(self.clamped_output_energy(), max_output_energy)
+
+        allocated_energy = 0
+
+        # Transfer energy from self to outputs evenly in multiple passes
+        while allocated_energy < max_transfer_energy:
+            candidate_outputs = [
+                c for c in allowed_outputs if c.clamped_input_energy() > 0
+            ]
+            allocate_amount = min(
+                min(c.clamped_input_energy() for c in candidate_outputs),
+                (max_transfer_energy - allocated_energy) / len(candidate_outputs),
+            )
+            assert allocate_amount > 0, (
+                "allocate_amount must be greater than 0 to ensure convergence with the loop condition"
+            )
+
+            for comp in candidate_outputs:
+                if comp.clamped_input_energy() < allocate_amount:
+                    continue
+                self.energy -= allocate_amount
+                comp.energy += allocate_amount
+                allocated_energy += allocate_amount
+
+        return allocated_energy
+
     def step(self):
-        # get energy from all possible inputs
-        allowed_inputs = []
-
-        for input_comp in range(self.n_inputs):
-            # if self.name == "junction -0_0":
-            #    print("i: ",self.previous_comp[input_comp].name,self.previous_comp[input_comp].energy,self.previous_comp[input_comp].allow_output)
-            if (
-                self.previous_comp[input_comp].energy > 0
-                and self.previous_comp[input_comp].allow_output
-            ):
-                allowed_inputs.append(input_comp)
-                # print(self.previous_comp[input_comp].energy)
-        n_allowed_in = len(allowed_inputs)
-        if n_allowed_in > 1:
-            for i in allowed_inputs:
-                if (
-                    self.previous_comp[i].energy > 0
-                    and self.previous_comp[i].allow_output
-                    and self.energy < self.max_energy
-                ):
-                    self.energy += min(self.previous_comp[i].energy, 1) / n_allowed_in
-                    self.previous_comp[i].energy -= (
-                        min(self.previous_comp[i].energy, 1) / n_allowed_in
-                    )
-        elif n_allowed_in == 1:
-            i = allowed_inputs[0]
-            if (
-                self.previous_comp[i].energy > 0
-                and self.previous_comp[i].allow_output
-                and self.energy < self.max_energy
-            ):
-                self.energy += min([self.previous_comp[i].energy, 1])
-                self.previous_comp[i].energy -= min([self.previous_comp[i].energy, 1])
-        # if self.name == "junction -0_0":
-        #     print("after in: ",self.energy, n_allowed_in, self.previous_comp[input_comp].energy)
-        #     print(self.previous_comp[1].name)
-        # only if we have energy to output
-
-        e_before = self.energy
-
-        if e_before > 0:
-            allowed_outputs = []
-
-            for output_comp in range(self.n_outputs):
-                if self.next_comp[output_comp].allow_input:
-                    allowed_outputs.append(output_comp)
-            n_allowed_out = len(allowed_outputs)
-            remaining_idx = []
-            for i in allowed_outputs:
-                if (
-                    self.next_comp[i].energy + e_before / n_allowed_out
-                    < self.next_comp[i].max_energy
-                ):
-                    self.next_comp[i].energy += e_before / n_allowed_out
-                    self.energy -= e_before / n_allowed_out
-                    remaining_idx.append(i)
-
-            # if any don't meet that requirement we need to spread the remainder out
-            remaining_energy = self.energy
-
-            for i in remaining_idx:
-                self.next_comp[i].energy += remaining_energy / len(remaining_idx)
-                self.energy -= remaining_energy / len(remaining_idx)
+        self.collect_input_energy()
+        self.distribute_output_energy()
+        assert self.energy == 0, "junctions must always end a step at zero energy"
 
     def plot(self, start_point=[[0, 0]], x_size=2, y_size=2, ax=None, buffer=0.1):
         if ax is None:

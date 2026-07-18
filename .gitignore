@@ -1,1 +1,11 @@
 *.png
+!docs/*.png
+__pycache__/
+*.pyc
+.pytest_cache/
+media/
+*.egg-info/
+build/
+dist/
+.arcane_media/
+*.mp4

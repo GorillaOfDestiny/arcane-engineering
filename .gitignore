@@ -1,1 +1,5 @@
 *.png
+media/
+scripts/__pycache__/
+manim/__pycache__/
+fonts/

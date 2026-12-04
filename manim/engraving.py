@@ -1,5 +1,6 @@
 import numpy as np
 from manim import *
+from functools import partial
 
 #settings for video
 config.pixel_width = 1080
@@ -161,6 +162,31 @@ class connecting_conduit(component):
                       self.end,color = self.color)
             self.add(l1,l2,l3)
 
+
+
+class preferred_junction(component):
+    def __init__(self,start=ORIGIN,width = 1,color = WHITE, output_B_f = 0.5,flip = False, **kwargs):
+        #going to be overriding most of this honestly
+        super().__init__(start,width,color,**kwargs)
+        self.input_dot = Dot(self.start,color = self.color)
+        self.output_A = Dot(self.start+self.comp_width*RIGHT,color = self.color)
+
+        arrow_length_f = 0.45
+        arrow_tip_length = 1
+        
+        if flip:
+            self.output_B = Dot(self.start+RIGHT*self.comp_width/2+UP*self.comp_height*output_B_f)
+            arrow = Arrow(ORIGIN,ORIGIN+arrow_length_f*self.comp_width*RIGHT)
+        else:
+            self.output_B = Dot(self.start+RIGHT*self.comp_width/2+DOWN*self.comp_height*output_B_f)
+            arrow = Arrow(ORIGIN,ORIGIN+arrow_length_f*self.comp_width*RIGHT)
+
+        lia = Line(self.input_dot,self.output_A)
+        lib = Line(self.input_dot.get_center()+RIGHT*self.comp_width/2,self.output_B)
+        arrow.next_to(lia,UP)
+        self.add(self.input_dot,self.output_A,self.output_B,arrow,lia,lib)
+
+
 class resistor(component):
     def __init__(self,start,level,width = 1,color = WHITE,middle_lw = 1, **kwargs):
         super().__init__(start,width,color,**kwargs)
@@ -295,6 +321,19 @@ class and_gate(component):
         self.end_dot = Dot(and_arc.get_critical_point(RIGHT),color = self.color)
         self.add(AND_gate,self.input_A,self.input_B,self.end_dot)
 
+class not_gate(component):
+    def __init__(self,start,width = 1,color = WHITE, **kwargs):
+        super().__init__(start,width,color,**kwargs)
+        not_tri = Polygon([width - np.sqrt(3*width),width,0],[width - np.sqrt(3*width),-width,0],[1,0,0], color = self.color)
+        not_cir = Circle(radius = width/10, color = self.color).move_to(not_tri.get_critical_point(RIGHT),aligned_edge=LEFT)
+        #not_text = Text("NOT").shift(DOWN*2)
+        NOT_gate = VGroup(not_tri, not_cir).move_to(self.start,aligned_edge=LEFT)
+        
+        self.input_A = Dot(self.start,color = self.color)
+        #self.input_B = Dot(self.start+DOWN*self.comp_height/4,color = self.color)
+        self.end_dot = Dot(NOT_gate.get_critical_point(RIGHT),color = self.color).move_to(not_cir.get_critical_point(RIGHT),aligned_edge = LEFT)
+        self.add(NOT_gate,self.input_A,self.end_dot)
+
 class and_gate_engraved(component):
     def __init__(self,start,width = 2,color = WHITE, **kwargs):
         super().__init__(start,width,color,**kwargs)
@@ -311,6 +350,44 @@ class and_gate_engraved(component):
         ca_a_input = Dot(ca2.get_critical_point(DOWN),color = self.color)
         self.add(self.input_A,self.input_B,scc_c,cb,ca1,ca2,co,
                  ca_a_input,self.end_dot)
+
+class not_gate_engraved(component):
+    def __init__(self,start,width = 2,color = WHITE, **kwargs):
+        super().__init__(start,width,color,**kwargs)
+        
+
+        input_can_f = 0.3
+        pj_f = 0.4
+        cast_f = 0.3
+        output_can_f = 0.3
+        output_wire_f = 0.1
+        self.input_A = Dot(self.start,color = self.color)
+        
+        cantrip_in = cantrip_source(self.input_A.get_center()+self.comp_height*DOWN/3-input_can_f*self.comp_width,
+                                    width = input_can_f*self.comp_width,
+                                    color = self.color)
+        pj = preferred_junction(cantrip_in.end_dot.get_center(),width = pj_f*self.comp_width,color = self.color,
+                                output_B_f=1.0)
+
+        cast = scc_caster(pj.output_A.get_center(),width=self.comp_width*cast_f,
+                                  color = self.color)
+        c_a_to_cast_1 = Line(self.input_A,
+                             (cast.get_critical_point(UP)[0],self.input_A.get_center()[1],0))
+        c_a_to_cast_2 = Line((cast.get_critical_point(UP)[0],self.input_A.get_center()[1],0),
+                             cast.get_critical_point(UP))
+        c_a_to_cast = VGroup(c_a_to_cast_1,c_a_to_cast_2)
+
+        cantrip_out = cantrip_exhaust(cast.get_end()+output_wire_f*self.comp_width*RIGHT,
+                                      width = output_can_f*self.comp_width,
+                                      color = self.color)
+        self.end_dot = Dot(((cast.get_end()+output_wire_f*self.comp_width*RIGHT)[0],
+                           pj.output_B.get_center()[1],0),
+                           color = self.color)
+        c_out_line = Line(cast.get_end(),cantrip_out.get_start(),color = self.color)
+        out_line = Line(pj.output_B,self.end_dot)
+        #
+        self.add(self.input_A,cantrip_in,pj,cantrip_out,cast,c_a_to_cast,self.end_dot,out_line,c_out_line)
+
 
 class button(component):
     def __init__(self,start,width = 1,color = WHITE, buff = 0.5,**kwargs):
@@ -331,6 +408,39 @@ class button(component):
         else:
             anim = self.l2.animate.shift(self.buff*self.comp_width*DOWN)
         return(anim)
+
+class switch(component):
+    def __init__(self,start,width = 1,color = WHITE, buff = 0.5,**kwargs):
+            super().__init__(start,width,color,**kwargs)
+            self.start_dot = Dot(self.start,color = self.color)
+            self.end_dot = Dot(self.start + self.comp_width*RIGHT,color = self.color)
+            self.buff = buff
+            break_one = 0.2*self.start + 0.8*self.end
+            break_two = 0.2*self.end + 0.8*self.start
+            self.y_switch = ValueTracker(buff)
+            self.l1 = Line(self.start_dot,break_two)
+            self.l2 = Line(break_two,
+                           break_one+self.y_switch.get_value()*self.comp_width*UP,
+                           color = self.color)
+            self.l2.add_updater(lambda mobj: mobj.become(
+                Line(break_two,
+                    break_one+self.y_switch.get_value()*self.comp_width*UP,
+                    color = self.color)
+            ))
+            self.l3 = Line(break_one,self.end_dot,color = self.color)
+            self.add(self.start_dot,self.end_dot,self.l1,self.l2,self.l3)
+    def toggle(self):
+        if self.l2.get_center()[1] == self.l1.get_center()[1]:
+            #down
+            
+            anim = self.y_switch.animate.set_value(self.buff)
+        else:
+            #up
+            anim = self.y_switch.animate.set_value(0)
+        
+        return(anim)
+
+
 class example(Scene):
     def construct(self):
         #init scene
@@ -349,9 +459,14 @@ class example(Scene):
         c1 = connecting_conduit(b,r)
 
         g1 = and_gate(r.get_end()+RIGHT)
+        ng1 = not_gate_engraved(ORIGIN+2*DOWN)
+        pj1 = preferred_junction(ng1.end_dot.get_center()+0.5*RIGHT,width = 3)
+        not_to_pj = connecting_conduit(ng1,pj1.input_dot)
 
+        self.play(Write(ng1),Write(pj1),Write(not_to_pj))
+        self.wait(1)
         ci = cantrip_source(ORIGIN).next_to(b,2*UP)
-        bu = button(ci.get_end()+RIGHT)
+        bu = switch(ci.get_end()+RIGHT)
         con_ci_bu = connecting_conduit(ci,bu)
         con_bu_and = connecting_conduit(bu,g1.input_A)
         c2 = connecting_conduit(r,g1.input_B)

@@ -1,5 +1,5 @@
 *.png
 media/
 scripts/__pycache__/
-manim/__pycache__/
+manim_scripts/__pycache__/
 fonts/
